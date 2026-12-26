@@ -97,6 +97,13 @@ typedef struct {
 
 #define MAX_RADIAL_LENGTH 14288
 
+bool isRayDataIndexAndLengthValid(int ipiIndex, int ipiLength, char* ipcCallerDesc){
+    bool lIsDataAndIndexValid = ipiIndex >= 0 && (ipiIndex + ipiLength) <= MAX_RADIAL_LENGTH;
+    if(!lIsDataAndIndexValid){
+        fprintf(stderr, "wsr88d_m31.c:isRayDataIndexAndLengthValid detected an invalid memory usage. The caller (%s) was going to try to access memory at index %i through %i. However, the length of the ray data byte array is %i\n", ipcCallerDesc, ipiIndex, ipiIndex + ipiLength, MAX_RADIAL_LENGTH);
+    }
+}
+
 typedef struct {
     Ray_header_m31 ray_hdr;
     float unamb_rng;
@@ -248,18 +255,18 @@ void get_wsr88d_unamb_and_nyq_vel(Wsr88d_ray_m31 *wsr88d_ray, float *unamb_rng,
 
     found = 0;
     dindex = wsr88d_ray->ray_hdr.radial_const;
-    if (strncmp((char *) &wsr88d_ray->data[dindex], "RRAD", 4) == 0) found = 1;
+    if (isRayDataIndexAndLengthValid(dindex, 4, "radial const check") && strncmp((char *) &wsr88d_ray->data[dindex], "RRAD", 4) == 0) found = 1;
     else {
 	dindex = wsr88d_ray->ray_hdr.elev_const;
-	if (strncmp((char *) &wsr88d_ray->data[dindex], "RRAD", 4) == 0)
+	if (isRayDataIndexAndLengthValid(dindex, 4, "elev const check") && strncmp((char *) &wsr88d_ray->data[dindex], "RRAD", 4) == 0)
 	    found = 1;
 	else {
 	    dindex = wsr88d_ray->ray_hdr.vol_const;
-	    if (strncmp((char *) &wsr88d_ray->data[dindex], "RRAD", 4) == 0)
+	    if (isRayDataIndexAndLengthValid(dindex, 4, "vol const check") && strncmp((char *) &wsr88d_ray->data[dindex], "RRAD", 4) == 0)
 		found = 1;
 	}
     }
-    if (found) {
+    if (found && isRayDataIndexAndLengthValid(dindex, 16, "memcopy operation")) {
 	memcpy(&unamb_rng_sh, &wsr88d_ray->data[dindex+6], 2);
 	memcpy(&nyq_vel_sh, &wsr88d_ray->data[dindex+16], 2);
 	if (little_endian()) {
@@ -599,6 +606,15 @@ Radar *wsr88d_load_m31_into_radar(Wsr88d_file *wf)
 	     */
 	    msg_size = (int) msghdr.msg_size * 2 - msg_hdr_size;
 
+	    /* If the message header indicates that the message data is more than what a normal ray should contain, then something went wrong.
+	     * We could return NULL here. However, there may be legit data in this file that was already parsed.
+	     * Thus, return what we have parsed out so far, knowing that the file may be incomplete.
+	     * Since we are not reading in this ray's data, we will be out of alignment in the file, so we cannot continue parsing.
+	     */
+	    if(msg_size > sizeof(Wsr88d_ray_m31)){
+		fprintf(stderr, "Something went wrong in wsr88d_m31.c:wsr88d_load_m31_into_radar. A message header indicates that a ray contains %i bytes of data. However, the max length of ray data should be %li bytes. This radar file may be corrupted.\n", msg_size, sizeof(Wsr88d_ray_m31));
+		return radar;
+	    }
 	    n = read_wsr88d_ray_m31(wf, msg_size, &wsr88d_ray);
 	    if (n <= 0) return NULL;
 	    raynum = wsr88d_ray.ray_hdr.azm_num;
